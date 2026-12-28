@@ -50,7 +50,7 @@ ZKRATKY = [(r'(?<=\S)\*+(?=\S)', ' '), (r'^Vl\. ?n\. ústav\. ', 'Vládní návr
 def nazev(s):
     s = cisty(s)
     for a, b in ZKRATKY: s = re.sub(a, b, s).strip()
-    return s
+    return s.replace(' ,', ',')
 
 
 def spocitej(slozka):
@@ -131,25 +131,37 @@ def spocitej(slozka):
     for r in T('tisky', 'tisky'):
         if r[7] != OBDOBI: continue
         tisky[r[0]] = dict(id=r[0], druh=r[1], ct=r[3], navrh=r[5], osoba=r[8], kdo=cisty(r[9]), nazev=nazev(r[10]), dlouhy=cisty(r[15]) or nazev(r[10]),
-                           datum=datum(r[11]) or datum(r[12]), stav=tstav.get(stavy.get(r[2], ['', ''])[1], ''), konec=stavy.get(r[2], ['', ''])[1] == '6', podpisy=[], hlas=[], sb='')
+                           datum=datum(r[11]) or datum(r[12]), stav=tstav.get(stavy.get(r[2], ['', ''])[1], ''), konec=stavy.get(r[2], ['', ''])[1] == '6', podpisy=[], hlas=[], vse=[], sb='')
     for i, o, por, ty in ((r[0], r[1], r[2], r[3]) for r in T('tisky', 'predkladatel')):
         if i in tisky: tisky[i]['podpisy'].append((ty == '1', int(por or 0), o))
+    # všechna hlasování k bodu, pod kterým se tisk projednával
+    schuze_c = {r[0]: int(r[2]) for r in T('schuze', 'schuze') if r[1] == OBDOBI}; bod_t = C.defaultdict(set)
+    for r in T('schuze', 'bod_schuze'):
+        if r[1] in schuze_c and not r[9] and r[4] and tisky.get(r[2], {}).get('druh') in ('1', '2', '3'): bod_t[schuze_c[r[1]], int(r[4])].add(r[2])
+    for h in sorted(hl, key=int):
+        for t in bod_t.get((hl[h]['schuze'], hl[h]['bod']), ()) if hl[h]['bod'] > 0 else (): tisky[t]['vse'].append(h)
     zprav = C.defaultdict(set); klic = {}
     for r in T('tisky', 'hist'):
         t = tisky.get(r[1])
         if not t: continue
         for p in (r[8], r[9]):
             if p in pos: zprav[pos[p][1]].add(r[1])
-        if r[13]: t['sb'] = f"{r[13]}/{datum(r[2]).year}"
+        if r[11] and r[13]: t['sb'] = f"{r[13]}/{datum(r[2]).year}"
         if r[3] in hl and t['druh'] in '123':
             a = akce.get(prech.get(r[4], ['', '', '', ''])[3], '')
             t['hlas'].append((r[3], a)); klic[r[3]] = (r[1], a)
+        elif not r[3] and t['druh'] in '123' and tstav.get(stavy.get(prech.get(r[4], ['', ''])[1], ['', ''])[1]) == '3. čtení' and akce.get(prech[r[4]][3]) == 'souhlas':
+            # Sněmovna hlasování ještě nepřiřadila: bereme poslední přijaté k tomuto bodu v den schválení
+            k = [h for h in t['vse'] if hl[h]['datum'] == datum(r[2]) and hl[h]['ok']]
+            if k: h = max(k, key=int); t['hlas'].append((h, 'odvozeno')); klic[h] = (r[1], 'odvozeno')
     for r in T('tisky', 'hist_vybory'):
         if r[0] in tisky and r[4] in pos: zprav[pos[r[4]][1]].add(r[0])
     navrhy, spolu, interp = C.defaultdict(list), C.defaultdict(list), C.defaultdict(list)
     for i, t in tisky.items():
+        # hlavní předkladatel někdy v seznamu podpisů chybí
+        if t['osoba'] and t['osoba'] not in {o for _, _, o in t['podpisy']}: t['podpisy'].append((False, 0, t['osoba']))
         t['podpisy'].sort()
-        lide = [o for _, _, o in t['podpisy']] or ([t['osoba']] if t['osoba'] else [])
+        lide = [o for _, _, o in t['podpisy']]
         if t['druh'] == '2' and t['navrh'] in '23':
             for n, o in enumerate(dict.fromkeys(lide)): (navrhy if n == 0 else spolu)[o].append(i)
         elif t['druh'] == '6' and t['osoba']: interp[t['osoba']].append(i)
