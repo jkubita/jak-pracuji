@@ -44,3 +44,4 @@ ul.r{list-style:none;padding:0;margin:0}ul.r li{border-bottom:1px solid var(--li
 footer{border-top:1px solid var(--linka);margin-top:72px;padding:24px 0 48px;font-size:14.5px;color:var(--tlum)}[hidden]{display:none!important}
 @media(max-width:640px){body{font-size:16.5px}.prof{grid-template-columns:84px 1fr;gap:16px;padding-top:26px}.prof img{width:84px}.hlava{padding-top:28px}.vyber label,.vyber select,.vyber input{width:100%}.klt{font-size:22px}}
 @media(prefers-reduced-motion:no-preference){a,button{transition:background-color .15s,border-color .15s}}
+.cl{columns:3 260px;font-size:16px}.cl li{padding:5px 0}.cl small{display:block;color:var(--tlum);font-size:14px}

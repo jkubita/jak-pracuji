@@ -47,6 +47,14 @@ ZKRATKY = [(r'(?<=\S)\*+(?=\S)', ' '), (r'^Vl\. ?n\. ústav\. ', 'Vládní návr
            (r'^Novela z\. ?', 'Novela zákona '), (r'^Zpr\. ', 'Zpráva '), (r'^Inf\. ', 'Informace '), (r'^Náv\. ', 'Návrh '), (r'\*+$', ''), (r' - EU$', ' (EU)'), (r' -$', ''), (r'\*+$', '')]
 
 
+MESICE = {m: i for i, m in enumerate('ledna února března dubna května června července srpna září října listopadu prosince'.split(), 1)}
+
+
+def ze_dne(s):   # „… ze dne 3. září 2026 …“ -> date
+    m = re.search(r'ze dne (\d{1,2})\. ?(\w+) (\d{4})', s)
+    return dt.date(int(m[3]), MESICE[m[2]], int(m[1])) if m and m[2] in MESICE else None
+
+
 def nazev(s):
     s = cisty(s)
     for a, b in ZKRATKY: s = re.sub(a, b, s).strip()
@@ -154,8 +162,25 @@ def spocitej(slozka):
             # Sněmovna hlasování ještě nepřiřadila: bereme poslední přijaté k tomuto bodu v den schválení
             k = [h for h in t['vse'] if hl[h]['datum'] == datum(r[2]) and hl[h]['ok']]
             if k: h = max(k, key=int); t['hlas'].append((h, 'odvozeno')); klic[h] = (r[1], 'odvozeno')
+    # výbory: přikázané tisky, zpravodajové a usnesení
+    vyb = {i: dict(id=i, zkr=org[i][3], nazev=cisty(org[i][4]), slug=slug(org[i][4]), prik={}, usn=C.defaultdict(list)) for i in org if t_org(i) == 'Výbor' and org[i][1] == OBDOBI}
+    kdy = {r[0]: datum(r[2]) for r in T('tisky', 'hist') if r[1] in tisky}
+    zprav_v = C.defaultdict(lambda: C.defaultdict(set))
     for r in T('tisky', 'hist_vybory'):
-        if r[0] in tisky and r[4] in pos: zprav[pos[r[4]][1]].add(r[0])
+        if r[0] not in tisky: continue
+        o = pos[r[4]][1] if r[4] in pos else None
+        if o: zprav[o].add(r[0])
+        # typ 1 je jen doporučení organizačního výboru, 2 přikázání, 3 = výbor tisk projednal navíc
+        if r[1] in vyb and r[2] in '23':
+            z = vyb[r[1]]['prik'].setdefault(r[0], dict(datum=kdy.get(r[3]), zprav=[], navic=True))
+            if r[2] == '2': z['navic'] = False
+            z['datum'] = max(filter(None, (z['datum'], kdy.get(r[3]))), default=None)
+            if o:
+                if o not in z['zprav']: z['zprav'].append(o)
+        if r[1] in vyb and o: zprav_v[o][r[0]].add(r[1])
+    for r in T('tisky', 'tisky_za'):
+        if r[0] in tisky and r[3] in ('8', '50') and r[7] in vyb:
+            vyb[r[7]]['usn'][r[0]].append(dict(za=int(r[1]), cislo=r[8], datum=ze_dne(r[5]), garancni=r[3] == '50'))
     navrhy, spolu, interp = C.defaultdict(list), C.defaultdict(list), C.defaultdict(list)
     for i, t in tisky.items():
         # hlavní předkladatel někdy v seznamu podpisů chybí
@@ -203,8 +228,16 @@ def spocitej(slozka):
             oml=100 * u['M'] / n if n else None, neoml=100 * u['@'] / n if n else None,
             odch=odch[p], odch_n=shoda_n[p], odch_p=100 * len(odch[p]) / shoda_n[p] if shoda_n[p] else None,
             vyst=v, vyst_dny=len({x['den'] for x in v}), navrhy=navrhy[o], spolu=spolu[o], interp=interp[o], pozm=pozm[o], zprav=zprav[o],
+            zprav_v=zprav_v[o], v_id=[(i, ', '.join(fn[i]), od) for i, od, do in clen[o] if not do and i in vyb],
             vybory=cl('Výbor'), komise=cl('Komise'), podvybory=cl('Podvýbor'), delegace=cl('Delegace'), web=r[5]))
     lide.sort(key=lambda x: slug(x['prijmeni'] + ' ' + x['krestni']))
+
+    for i, v in vyb.items():
+        v['clenove'] = [(x, f, od) for x in lide if x['aktivni'] for j, f, od in x['v_id'] if j == i]
+        v['podvybory'] = [
+            dict(nazev=cisty(org[j][4]), pocet=sum(x['aktivni'] and any(a == j and not do for a, _, do in clen[x['o']]) for x in lide),
+                 predseda=next((x for x in lide if x['aktivni'] and any(a == j and f == 'Předseda' for a, f in funkce[x['o']])), None))
+            for j in sorted(org, key=lambda j: slug(org[j][4])) if org[j][1] == i and t_org(j) == 'Podvýbor' and not org[j][7]]
 
     # --- Senát (jen to, co je v datech Sněmovny) -------------------------
     sen_org = sorted((i for i in org if t_org(i) == 'Senát'), key=lambda i: datum(org[i][6]))
@@ -219,7 +252,7 @@ def spocitej(slozka):
         sen.append(dict(o=o, jmeno=jmeno(o), prijmeni=osoby[o][2], zena=osoby[o][6] != 'M', obvod=int(e[3]), strana=e[4], sid=e[5], novy=j == len(sen_org) - 1,
             od=datum(org[sen_org[j]][6]).year, vyst=vyst[o], skupiny=sorted(cisty(org[i][4]) for i, _, do in clen[o] if not do and i in org and t_org(i) in ('Delegace', 'Dozorčí komise', 'Dozorčí rada', 'Komise'))))
     sen.sort(key=lambda s: slug(s['prijmeni'] + s['jmeno']))
-    return dict(stav=dnes, hl=hl, hlasy=hlasy, pos=pos, lide=lide, tisky=tisky, klic=klic, senat=sen, senat_obdobi=len(sen_org), ct_id=ct_id)
+    return dict(stav=dnes, hl=hl, hlasy=hlasy, pos=pos, lide=lide, tisky=tisky, klic=klic, senat=sen, senat_obdobi=len(sen_org), ct_id=ct_id, vybory=vyb)
 
 
 def datetime_z(i): return dt.datetime(*i.date_time)
@@ -231,6 +264,7 @@ def kontrola(d):
     chyby = []
     if not 190 <= len(a) <= 200: chyby.append(f'aktivních poslanců {len(a)}')
     if not 70 <= len(d['senat']) <= 81: chyby.append(f"senátorů {len(d['senat'])}")
+    if sum(len(v['clenove']) for v in d['vybory'].values()) < 150: chyby.append('chybějí členové výborů')
     vad = 0
     for i, h in d['hl'].items():
         c = C.Counter(d['hlasy'][i].values())
